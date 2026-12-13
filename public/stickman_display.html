@@ -3,47 +3,417 @@
 <html lang="my">
 <head>
   <meta charset="UTF-8">
-  <meta
-    name="viewport"
-    content="width=device-width, initial-scale=1.0, maximum-scale=1.0"
-  >
-  <title>TikTok Live Stickman Dance</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Stickman Dance Live Display</title>
 
   <link rel="stylesheet" href="/client/css/stickman.css">
 
-  <script src="/client/js/stickman-sync.js" defer></script>
-  <script src="/client/js/stickman.js" defer></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #111;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      font-family: "Pyidaungsu", sans-serif;
+    }
+
+    #stage-wrapper {
+      position: relative;
+      width: min(100vw, calc(100dvh * 9 / 16));
+      aspect-ratio: 9 / 16;
+      max-height: 100dvh;
+      overflow: hidden;
+      background: #fcf9f0;
+      box-shadow: 0 0 40px rgba(0,0,0,.6);
+    }
+
+    #liveCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    #overlay-layer {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    .live-overlay {
+      position: absolute;
+      pointer-events: auto;
+      left: 0;
+      width: 100%;
+      text-align: center;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      line-height: 1.2;
+      paint-order: stroke fill;
+      -webkit-text-stroke: 1px #222;
+      text-shadow: 1px 2px 3px #000;
+    }
+
+    #marqueeOverlay {
+      width: 100%;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: clip;
+    }
+
+    #marqueeOverlay .marquee-track {
+      display: inline-block;
+      white-space: nowrap;
+      animation: marqueeMove 12s linear infinite;
+    }
+
+    @keyframes marqueeMove {
+      from { transform: translateX(100%); }
+      to { transform: translateX(-100%); }
+    }
+
+    #textOverlay {
+      width: max-content;
+      max-width: 94%;
+      height: auto;
+      padding: 5px 12px;
+      border-radius: 8px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font-family: "Pyidaungsu", cursive;
+    }
+
+    #editHint {
+      display: none;
+      position: absolute;
+      z-index: 50;
+      top: 5px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 6px 10px;
+      border-radius: 7px;
+      color: white;
+      background: #135db5;
+      font: 12px sans-serif;
+      white-space: nowrap;
+    }
+
+    .edit-mode #editHint {
+      display: block;
+    }
+
+    .edit-mode .live-overlay {
+      outline: 2px dashed #1688ff;
+      outline-offset: 2px;
+      cursor: move;
+      touch-action: none;
+    }
+
+    #test-controls {
+      position: fixed;
+      bottom: 8px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 100;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 5px;
+      width: 96%;
+    }
+
+    #test-controls button {
+      border: 0;
+      border-radius: 7px;
+      padding: 8px 10px;
+      color: white;
+      background: #333;
+      font-weight: bold;
+    }
+
+    body.obs-mode #test-controls {
+      display: none;
+    }
+  </style>
 </head>
 
 <body>
-  <main id="stage-wrapper">
-    <canvas
-      id="liveCanvas"
-      width="1080"
-      height="1920"
-    ></canvas>
 
-    <audio
-      id="stickmanMusic"
-      loop
-      preload="auto"
-    ></audio>
+<div id="stage-wrapper">
 
-    <div id="marqueeOverlay">
-      TikTok Live Stickman Dance
-    </div>
+  <canvas id="liveCanvas" width="1080" height="1920"></canvas>
 
-    <div id="textOverlay"></div>
-
-    <div id="giftSign0"></div>
-    <div id="giftSign1"></div>
-
-    <div id="commentSign0"></div>
-    <div id="commentSign1"></div>
+  <div id="overlay-layer">
 
     <div id="editHint">
-      Box များကို ဆွဲရွှေ့ပြီး နေရာချပါ။
+      Box ကိုဖိပြီး ဆွဲရွှေ့ပါ — လွှတ်လိုက်လျှင် သိမ်းမည်
     </div>
-  </main>
+
+    <div id="marqueeOverlay" class="live-overlay">
+      <span class="marquee-track"></span>
+    </div>
+
+    <div id="textOverlay" class="live-overlay"></div>
+
+  </div>
+
+  <audio id="stickmanMusic" loop></audio>
+
+</div>
+
+<div id="test-controls">
+  <button onclick="simulateJoin()">Join Test</button>
+  <button onclick="simulateComment()">Comment Test</button>
+  <button onclick="simulateGift()">Gift Test</button>
+  <button onclick="clearDancers()">Reset</button>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  const params = new URLSearchParams(location.search);
+  const stage = document.getElementById("stage-wrapper");
+
+  if (params.get("obs") === "1") {
+    document.body.classList.add("obs-mode");
+  }
+
+  if (params.get("edit") === "1") {
+    stage.classList.add("edit-mode");
+  }
+
+  window.STICKMAN_SETTINGS_KEY = "stickman_settings_v1";
+
+  const defaults = {
+    marquee: {
+      on: true,
+      text: "TikTok Live မှ ကြိုဆိုပါတယ်",
+      x: 0,
+      y: 2,
+      fontSize: 34,
+      color: "#ffffff",
+      bg: "transparent",
+      speed: 12
+    },
+
+    text: {
+      on: true,
+      text: "",
+      x: 5,
+      y: 8,
+      fontSize: 28,
+      color: "#ffffff",
+      bg: "transparent"
+    },
+
+    gifts: [
+      {
+        on: true,
+        orientation: "vertical",
+        x: 82,
+        y: 30,
+        items: []
+      },
+      {
+        on: false,
+        orientation: "vertical",
+        x: 82,
+        y: 60,
+        items: []
+      }
+    ],
+
+    comments: [
+      {
+        on: true,
+        orientation: "vertical",
+        x: 1,
+        y: 30,
+        items: []
+      },
+      {
+        on: false,
+        orientation: "vertical",
+        x: 1,
+        y: 60,
+        items: []
+      }
+    ],
+
+    musicOn: false,
+    musicUrl: ""
+  };
+
+  function readSettings() {
+    try {
+      const saved = JSON.parse(
+        localStorage.getItem(window.STICKMAN_SETTINGS_KEY) || "{}"
+      );
+
+      return {
+        ...defaults,
+        ...saved,
+        marquee: { ...defaults.marquee, ...(saved.marquee || {}) },
+        text: { ...defaults.text, ...(saved.text || {}) },
+        gifts: saved.gifts || defaults.gifts,
+        comments: saved.comments || defaults.comments
+      };
+    } catch (error) {
+      return structuredClone(defaults);
+    }
+  }
+
+  window.currentStickmanConfig = readSettings();
+
+  const marquee = document.getElementById("marqueeOverlay");
+  const marqueeTrack = marquee.querySelector(".marquee-track");
+  const textBox = document.getElementById("textOverlay");
+  const music = document.getElementById("stickmanMusic");
+
+  function applyBox(element, config, isMarquee = false) {
+    if (!config) return;
+
+    element.style.display = config.on === false ? "none" : "block";
+    element.style.left = (Number(config.x) || 0) + "%";
+    element.style.top = (Number(config.y) || 0) + "%";
+    element.style.fontSize = (Number(config.fontSize) || 28) + "px";
+    element.style.color = config.color || "#fff";
+    element.style.background = config.bg || "transparent";
+
+    if (isMarquee) {
+      marqueeTrack.textContent = config.text || "";
+      marqueeTrack.style.animationDuration =
+        Math.max(2, Number(config.speed) || 12) + "s";
+    } else {
+      element.textContent = config.text || "";
+      element.style.width = "max-content";
+      element.style.height = "auto";
+    }
+  }
+
+  function applySettings(config) {
+    window.currentStickmanConfig = config;
+
+    applyBox(marquee, config.marquee, true);
+    applyBox(textBox, config.text, false);
+
+    if (config.musicUrl && music.src !== config.musicUrl) {
+      music.src = config.musicUrl;
+    }
+
+    if (config.musicOn && config.musicUrl) {
+      music.play().catch(() => {});
+    } else {
+      music.pause();
+    }
+
+    window.dispatchEvent(
+      new CustomEvent("stickman-config-updated", {
+        detail: config
+      })
+    );
+  }
+
+  window.applyStickmanSettings = applySettings;
+
+  function refreshSettings() {
+    applySettings(readSettings());
+  }
+
+  refreshSettings();
+
+  window.addEventListener("storage", event => {
+    if (event.key === window.STICKMAN_SETTINGS_KEY) {
+      refreshSettings();
+    }
+  });
+
+  window.addEventListener("message", event => {
+    if (event.data?.type === "stickman-config") {
+      applySettings(event.data.config);
+    }
+  });
+
+  // Drag overlay boxes in edit mode.
+  let drag = null;
+
+  [marquee, textBox].forEach(element => {
+    element.addEventListener("pointerdown", event => {
+      if (!stage.classList.contains("edit-mode")) return;
+
+      drag = {
+        element,
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        left: parseFloat(element.style.left) || 0,
+        top: parseFloat(element.style.top) || 0
+      };
+
+      element.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    });
+
+    element.addEventListener("pointermove", event => {
+      if (!drag || drag.element !== element) return;
+
+      const rect = stage.getBoundingClientRect();
+
+      const x = drag.left +
+        ((event.clientX - drag.startX) / rect.width) * 100;
+
+      const y = drag.top +
+        ((event.clientY - drag.startY) / rect.height) * 100;
+
+      element.style.left = Math.max(0, Math.min(95, x)) + "%";
+      element.style.top = Math.max(0, Math.min(95, y)) + "%";
+    });
+
+    element.addEventListener("pointerup", () => {
+      if (!drag || drag.element !== element) return;
+
+      const config = window.currentStickmanConfig;
+
+      if (element === marquee) {
+        config.marquee.x = parseFloat(element.style.left) || 0;
+        config.marquee.y = parseFloat(element.style.top) || 0;
+      } else {
+        config.text.x = parseFloat(element.style.left) || 0;
+        config.text.y = parseFloat(element.style.top) || 0;
+      }
+
+      localStorage.setItem(
+        window.STICKMAN_SETTINGS_KEY,
+        JSON.stringify(config)
+      );
+
+      drag = null;
+    });
+  });
+
+  // Inform the Setting page that Display is ready.
+  if (window.opener) {
+    window.opener.postMessage({ type: "stickman-ready" }, "*");
+  }
+
+})();
+</script>
+
+<!-- Same-origin server sync. No localhost Socket.IO connection. -->
+<script src="/client/js/stickman-sync.js"></script>
+<script src="/client/js/stickman.js"></script>
+
 </body>
 </html>
