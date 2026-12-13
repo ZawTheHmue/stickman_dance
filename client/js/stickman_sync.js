@@ -1,8 +1,4 @@
-
-/* =========================================
-   STICKMAN DANCE - SYNC SYSTEM
-   File: client/js/stickman-sync.js
-   ========================================= */
+JavaScript
 
 (() => {
   'use strict';
@@ -11,200 +7,136 @@
   const EVENT_KEY = 'stickman_event_v1';
   const CHANNEL_NAME = 'stickman_events_v1';
 
-  const EVENT_ENDPOINT = '/api/stickman/events';
-  const SETTINGS_ENDPOINT = '/api/stickman/settings';
+  const EVENTS_URL = '/api/stickman/events';
+  const SETTINGS_URL = '/api/stickman/settings';
+
+  const POLL_INTERVAL = 1200;
+  const SEEN_LIMIT = 1000;
 
   let channel = null;
-  let polling = false;
   let pollTimer = null;
-  let lastEventId = '';
-  let lastSettingsJSON = '';
+  let polling = false;
   let stopped = false;
+  let lastEventId = '';
+  let currentConfig = null;
 
-  const isDisplay = () =>
-    !!document.getElementById('liveCanvas');
+  const seenEvents = new Set();
+  const seenOrder = [];
 
-  const isSetting = () =>
-    !isDisplay();
-
-  // =======================================
-  // 1. BROADCAST CHANNEL
-  // =======================================
-
-  try {
-    channel = new BroadcastChannel(CHANNEL_NAME);
-
-    channel.onmessage = event => {
-      receiveMessage(event.data, 'broadcast');
-    };
-  } catch (error) {
-    channel = null;
+  function clone(value) {
+    return JSON.parse(JSON.stringify(value));
   }
 
-  function broadcast(message) {
-    if (!channel) return;
-
+  function safeParse(value, fallback = null) {
     try {
-      channel.postMessage(message);
-    } catch (error) {
-      console.warn('Broadcast failed:', error);
+      return JSON.parse(value);
+    } catch (_) {
+      return fallback;
     }
   }
 
-  // =======================================
-  // 2. LOCAL STORAGE
-  // =======================================
-
-  function saveLocalSettings(settings) {
-    try {
-      const json = JSON.stringify(settings);
-      localStorage.setItem(SETTINGS_KEY, json);
-      lastSettingsJSON = json;
-      return true;
-    } catch (error) {
-      console.error('Cannot save settings:', error);
-      return false;
-    }
+  function getStoredSettings() {
+    return safeParse(
+      localStorage.getItem(SETTINGS_KEY) || '{}',
+      {}
+    );
   }
 
-  function loadLocalSettings() {
-    try {
-      const raw = localStorage.getItem(SETTINGS_KEY);
-      if (!raw) return null;
+  function rememberEvent(id) {
+    if (!id) return true;
 
-      return JSON.parse(raw);
-    } catch (error) {
-      console.error('Cannot load settings:', error);
-      return null;
+    const key = String(id);
+
+    if (seenEvents.has(key)) return false;
+
+    seenEvents.add(key);
+    seenOrder.push(key);
+
+    if (seenOrder.length > SEEN_LIMIT) {
+      const old = seenOrder.shift();
+      seenEvents.delete(old);
     }
+
+    return true;
   }
 
-  function sendLocalEvent(eventData) {
-    try {
-      localStorage.setItem(
-        EVENT_KEY,
-        JSON.stringify({
-          ...eventData,
-          _syncTime: Date.now(),
-          _syncId: createId()
-        })
-      );
-    } catch (error) {
-      console.warn('Local event failed:', error);
+  function unwrapEvent(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+
+    let data = raw;
+
+    // Server queue format:
+    // { id, source, receivedAt, event: {...} }
+    if (data.event && typeof data.event === 'object') {
+      data = {
+        ...data.event,
+        serverEventId: data.id || data.serverEventId
+      };
     }
+
+    // Some APIs return { data: {...} }
+    if (
+      data.data &&
+      typeof data.data === 'object' &&
+      !data.type
+    ) {
+      data = data.data;
+    }
+
+    return data;
   }
 
-  function createId() {
-    return Date.now().toString(36) +
-      Math.random().toString(36).slice(2, 9);
-  }
+  function dispatchToGame(raw) {
+    const data = unwrapEvent(raw);
+    if (!data) return;
 
-  // =======================================
-  // 3. RECEIVE MESSAGES
-  // =======================================
+    const id =
+      data.eventId ||
+      data.serverEventId ||
+      data.id;
 
-  function receiveMessage(message, source) {
-    if (!message || typeof message !== 'object') return;
-
-    if (message.type === 'stickman-config') {
-      applySettings(message.config, source);
-      return;
-    }
-
-    if (message.type === 'stickman-config-update') {
-      if (isSetting()) {
-        updateSettingPage(message.config);
-      }
-      return;
-    }
-
-    if (message.type === 'stickman-event') {
-      dispatchEventToGame(message.event || message.data || message);
-      return;
-    }
-
-    if (message.type === 'stickman-test-event') {
-      dispatchEventToGame(message.event);
-    }
-  }
-
-  function dispatchEventToGame(eventData) {
-    if (!isDisplay() || !eventData) return;
+    if (!rememberEvent(id)) return;
 
     window.dispatchEvent(
       new CustomEvent('stickman-event', {
-        detail: eventData
+        detail: data
       })
     );
   }
 
-  // =======================================
-  // 4. APPLY SETTINGS
-  // =======================================
-
-  function applySettings(settings, source) {
-    if (!settings || typeof settings !== 'object') return;
-
-    window.currentStickmanConfig = settings;
-
-    if (isDisplay()) {
-      if (typeof window.renderOverlays === 'function') {
-        window.renderOverlays();
-      }
-
-      window.dispatchEvent(
-        new CustomEvent('stickman-settings-updated', {
-          detail: settings
-        })
+  function saveLocalSettings(settings) {
+    try {
+      localStorage.setItem(
+        SETTINGS_KEY,
+        JSON.stringify(settings)
       );
-    }
-
-    if (source !== 'storage') {
-      saveLocalSettings(settings);
+      return true;
+    } catch (error) {
+      console.error('Stickman local settings error:', error);
+      return false;
     }
   }
 
-  // =======================================
-  // 5. SEND SETTINGS
-  // =======================================
-
-  function publishSettings(settings) {
+  function applySettings(settings) {
     if (!settings || typeof settings !== 'object') return;
 
-    saveLocalSettings(settings);
+    currentConfig = clone(settings);
+    window.currentStickmanConfig = currentConfig;
 
-    const message = {
-      type: 'stickman-config',
-      config: settings,
-      timestamp: Date.now()
-    };
-
-    broadcast(message);
-
-    if (window.opener) {
-      try {
-        window.opener.postMessage(message, '*');
-      } catch (error) {
-        console.warn('Window message failed:', error);
-      }
+    if (typeof window.renderOverlays === 'function') {
+      window.renderOverlays();
     }
 
-    if (window.parent && window.parent !== window) {
-      try {
-        window.parent.postMessage(message, '*');
-      } catch (error) {
-        console.warn('Parent message failed:', error);
-      }
-    }
+    window.dispatchEvent(
+      new CustomEvent('stickman-settings-updated', {
+        detail: currentConfig
+      })
+    );
   }
-
-  // =======================================
-  // 6. SERVER SETTINGS
-  // =======================================
 
   async function loadServerSettings() {
     try {
-      const response = await fetch(SETTINGS_ENDPOINT, {
+      const response = await fetch(SETTINGS_URL, {
         method: 'GET',
         cache: 'no-store'
       });
@@ -212,14 +144,23 @@
       if (!response.ok) return null;
 
       const result = await response.json();
-      const settings = result.settings || result;
 
-      if (settings && typeof settings === 'object') {
-        applySettings(settings, 'server');
+      const settings =
+        result.settings ||
+        result.data ||
+        result;
+
+      if (
+        settings &&
+        typeof settings === 'object' &&
+        !Array.isArray(settings)
+      ) {
+        saveLocalSettings(settings);
+        applySettings(settings);
         return settings;
       }
     } catch (error) {
-      console.warn('Server settings unavailable:', error);
+      console.warn('Stickman settings server unavailable:', error);
     }
 
     return null;
@@ -227,14 +168,14 @@
 
   async function saveServerSettings(settings) {
     try {
-      const response = await fetch(SETTINGS_ENDPOINT, {
+      const response = await fetch(SETTINGS_URL, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify({
-          settings
-        })
+
+        // Server REST API expects the settings object directly.
+        body: JSON.stringify(settings)
       });
 
       if (!response.ok) {
@@ -243,22 +184,157 @@
 
       return true;
     } catch (error) {
-      console.warn('Server settings save failed:', error);
+      console.warn('Stickman server save failed:', error);
       return false;
     }
   }
 
-  // =======================================
-  // 7. SERVER EVENT POLLING
-  // =======================================
+  async function publishSettings(settings) {
+    if (!settings || typeof settings !== 'object') {
+      return false;
+    }
+
+    const config = clone(settings);
+
+    const localSaved = saveLocalSettings(config);
+
+    applySettings(config);
+
+    try {
+      if (channel) {
+        channel.postMessage({
+          type: 'stickman-config',
+          config
+        });
+      }
+    } catch (_) {}
+
+    try {
+      if (window.opener && !window.opener.closed) {
+        window.opener.postMessage({
+          type: 'stickman-config',
+          config
+        }, '*');
+      }
+    } catch (_) {}
+
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({
+          type: 'stickman-config',
+          config
+        }, '*');
+      }
+    } catch (_) {}
+
+    const serverSaved = await saveServerSettings(config);
+
+    window.dispatchEvent(
+      new CustomEvent('stickman-settings-save-result', {
+        detail: {
+          localSaved,
+          serverSaved
+        }
+      })
+    );
+
+    return localSaved;
+  }
+
+  function receiveMessage(message) {
+    if (!message || typeof message !== 'object') return;
+
+    if (
+      message.type === 'stickman-config' &&
+      message.config
+    ) {
+      saveLocalSettings(message.config);
+      applySettings(message.config);
+      return;
+    }
+
+    if (
+      message.type === 'stickman-config-update' &&
+      message.config
+    ) {
+      saveLocalSettings(message.config);
+      applySettings(message.config);
+
+      saveServerSettings(message.config);
+      return;
+    }
+
+    if (
+      message.type === 'stickman-event' &&
+      message.event
+    ) {
+      dispatchToGame(message.event);
+      return;
+    }
+
+    if (
+      message.type === 'stickman-test-event' &&
+      message.event
+    ) {
+      dispatchToGame(message.event);
+    }
+  }
+
+  function sendEvent(eventData) {
+    if (!eventData || typeof eventData !== 'object') {
+      return false;
+    }
+
+    const data = {
+      ...eventData,
+      eventId:
+        eventData.eventId ||
+        'local_' + Date.now() + '_' +
+        Math.random().toString(36).slice(2, 9)
+    };
+
+    // Dispatch once in the current Display page.
+    dispatchToGame(data);
+
+    try {
+      if (channel) {
+        channel.postMessage(data);
+      }
+    } catch (_) {}
+
+    try {
+      localStorage.setItem(
+        EVENT_KEY,
+        JSON.stringify(data)
+      );
+    } catch (_) {}
+
+    return true;
+  }
+
+  function sendTestEvent(type, userId, nickname, extra = {}) {
+    return sendEvent({
+      type,
+      userId,
+      uniqueId: userId,
+      nickname,
+      ...extra
+    });
+  }
 
   async function pollServerEvents() {
-    if (polling || stopped || !isDisplay()) return;
+    if (stopped || polling) return;
 
     polling = true;
 
     try {
-      const response = await fetch(EVENT_ENDPOINT, {
+      const url = new URL(EVENTS_URL, location.href);
+
+      if (lastEventId) {
+        url.searchParams.set('after', lastEventId);
+      }
+
+      const response = await fetch(url.toString(), {
         method: 'GET',
         cache: 'no-store'
       });
@@ -272,144 +348,89 @@
             ? payload.events
             : [];
 
-        for (const eventData of events) {
-          if (!eventData) continue;
+        for (const item of events) {
+          const data = unwrapEvent(item);
 
-          const eventId =
-            eventData.eventId ||
-            eventData.id ||
-            eventData._syncId ||
-            '';
+          if (!data) continue;
 
-          if (eventId && eventId === lastEventId) {
-            continue;
+          const serverId =
+            item.id ||
+            data.serverEventId ||
+            data.eventId;
+
+          if (serverId) {
+            lastEventId = String(serverId);
           }
 
-          if (eventId) lastEventId = eventId;
-
-          dispatchEventToGame(eventData);
+          dispatchToGame(data);
         }
       }
     } catch (error) {
-      console.warn('Event polling failed:', error);
+      // Network errors are retried on the next polling cycle.
     } finally {
       polling = false;
 
       if (!stopped) {
-        pollTimer = setTimeout(pollServerEvents, 1200);
+        pollTimer = setTimeout(
+          pollServerEvents,
+          POLL_INTERVAL
+        );
       }
     }
   }
 
-  // =======================================
-  // 8. RECEIVE STORAGE CHANGES
-  // =======================================
+  function initialize() {
+    stopped = false;
 
-  window.addEventListener('storage', event => {
-    if (event.key === SETTINGS_KEY && event.newValue) {
-      try {
-        const settings = JSON.parse(event.newValue);
-        applySettings(settings, 'storage');
-      } catch (error) {
-        console.warn('Invalid settings update:', error);
+    currentConfig = getStoredSettings();
+    window.currentStickmanConfig = currentConfig;
+
+    try {
+      if ('BroadcastChannel' in window) {
+        channel = new BroadcastChannel(CHANNEL_NAME);
+        channel.onmessage = event => {
+          receiveMessage(event.data);
+        };
       }
+    } catch (error) {
+      channel = null;
     }
 
-    if (event.key === EVENT_KEY && event.newValue) {
-      try {
-        const data = JSON.parse(event.newValue);
-
-        if (data._syncId === lastEventId) return;
-
-        lastEventId = data._syncId || '';
-        dispatchEventToGame(data);
-      } catch (error) {
-        console.warn('Invalid event data:', error);
-      }
-    }
-  });
-
-  // =======================================
-  // 9. RECEIVE WINDOW MESSAGES
-  // =======================================
-
-  window.addEventListener('message', event => {
-    receiveMessage(event.data, 'window');
-  });
-
-  // =======================================
-  // 10. SETTING PAGE HELPERS
-  // =======================================
-
-  function updateSettingPage(settings) {
-    if (!settings) return;
-
-    window.currentStickmanConfig = settings;
-
-    window.dispatchEvent(
-      new CustomEvent('stickman-settings-updated', {
-        detail: settings
-      })
-    );
-  }
-
-  // =======================================
-  // 11. TEST EVENT HELPERS
-  // =======================================
-
-  function sendTestEvent(eventData) {
-    if (!eventData) return;
-
-    const event = {
-      ...eventData,
-      _syncId: createId(),
-      _syncTime: Date.now()
-    };
-
-    broadcast({
-      type: 'stickman-event',
-      event
+    window.addEventListener('message', event => {
+      receiveMessage(event.data);
     });
 
-    sendLocalEvent(event);
+    window.addEventListener('storage', event => {
+      if (
+        event.key === SETTINGS_KEY &&
+        event.newValue
+      ) {
+        const settings = safeParse(event.newValue);
 
-    if (isDisplay()) {
-      dispatchEventToGame(event);
-    }
-
-    return event;
-  }
-
-  // =======================================
-  // 12. INITIALIZE
-  // =======================================
-
-  async function initialize() {
-    const localSettings = loadLocalSettings();
-
-    if (localSettings) {
-      applySettings(localSettings, 'local');
-    }
-
-    if (isDisplay()) {
-      const serverSettings = await loadServerSettings();
-
-      if (!serverSettings && !localSettings) {
-        console.warn('No saved Stickman settings found.');
+        if (settings) {
+          applySettings(settings);
+        }
       }
 
-      if (!stopped) {
-        pollServerEvents();
-      }
+      if (
+        event.key === EVENT_KEY &&
+        event.newValue
+      ) {
+        const data = safeParse(event.newValue);
 
-      if (window.opener) {
-        try {
-          window.opener.postMessage(
-            { type: 'stickman-ready' },
-            '*'
-          );
-        } catch (error) {}
+        if (data) {
+          dispatchToGame(data);
+        }
       }
+    });
+
+    // Display page loads shared server settings.
+    if (
+      location.protocol === 'http:' ||
+      location.protocol === 'https:'
+    ) {
+      loadServerSettings();
+      pollServerEvents();
     }
   }
 
@@ -427,35 +448,19 @@
     }
   }
 
-  // =======================================
-  // 13. PUBLIC API
-  // =======================================
-
   window.StickmanSync = {
+    initialize,
+    stop,
     publishSettings,
-    loadLocalSettings,
-    saveLocalSettings,
     loadServerSettings,
     saveServerSettings,
+    sendEvent,
     sendTestEvent,
-    dispatchEventToGame,
-    broadcast,
-    stop
+    applySettings,
+    getSettings: () => currentConfig
+      ? clone(currentConfig)
+      : getStoredSettings()
   };
 
-  // =======================================
-  // START
-  // =======================================
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initialize, {
-      once: true
-    });
-  } else {
-    initialize();
-  }
-
-  window.addEventListener('beforeunload', stop);
-
+  initialize();
 })();
-
