@@ -1,5 +1,3 @@
-JavaScript
-
 (() => {
   'use strict';
 
