@@ -1,21 +1,24 @@
-
 * {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
-  user-select: none;
 }
 
 html,
 body {
   width: 100%;
   height: 100%;
+  overflow: hidden;
   background: #111;
   display: flex;
-  justify-content: center;
   align-items: center;
-  overflow: hidden;
-  font-family: 'Segoe UI', 'Pyidaungsu', sans-serif;
+  justify-content: center;
+  font-family: "Segoe UI", "Pyidaungsu", sans-serif;
+}
+
+body {
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 #stage-wrapper {
@@ -24,47 +27,117 @@ body {
   aspect-ratio: 9 / 16;
   height: auto;
   max-height: 100dvh;
-  background: #fdfbf5;
   overflow: hidden;
+  background: #fdfbf5;
   box-shadow: 0 0 40px rgba(0, 0, 0, 0.6);
+  isolation: isolate;
 }
 
-canvas {
+#liveCanvas {
   display: block;
   width: 100%;
   height: 100%;
-}
-
-#overlay-layer {
   position: absolute;
   inset: 0;
-  pointer-events: none;
-  overflow: hidden;
+  z-index: 1;
 }
 
-.live-overlay {
+#marqueeOverlay,
+#textOverlay,
+#giftSign0,
+#giftSign1,
+#commentSign0,
+#commentSign1 {
   position: absolute;
-  left: 0;
-  width: 100%;
+  z-index: 5;
   pointer-events: auto;
-  touch-action: pan-y;
+  overflow: hidden;
   text-align: center;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  line-height: 1.18;
+  line-height: 1.25;
 }
 
 #marqueeOverlay {
-  background: transparent;
-  border: 0;
+  left: 0;
+  top: 2%;
+  width: 100%;
+  min-height: 40px;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: clip;
+  background: transparent;
+  border: 0;
+  font-weight: 800;
+  animation: marqueeScroll 12s linear infinite;
 }
 
 #textOverlay {
+  left: 0;
+  top: 9%;
+  width: 100%;
+  min-height: 38px;
+  padding: 4px 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   border-radius: 0;
-  padding: 3px 8px;
+  font-weight: 800;
+}
+
+#giftSign0,
+#giftSign1,
+#commentSign0,
+#commentSign1 {
+  display: flex;
+  gap: 6px;
+  max-width: 100%;
+  max-height: 55%;
+  overflow: hidden;
+  align-items: center;
+  justify-content: center;
+  padding: 5px;
+}
+
+#giftSign0,
+#commentSign0 {
+  left: 1%;
+}
+
+#giftSign1,
+#commentSign1 {
+  right: 1%;
+}
+
+#giftSign0 {
+  top: 30%;
+}
+
+#giftSign1 {
+  top: 30%;
+}
+
+#commentSign0 {
+  top: 60%;
+}
+
+#commentSign1 {
+  top: 60%;
+}
+
+#giftSign0,
+#giftSign1,
+#commentSign0,
+#commentSign1 {
+  flex-direction: column;
+}
+
+.sign-chip {
+  background: rgba(255, 253, 246, 0.94);
+  border: 2px solid #333;
+  border-radius: 9px;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-weight: 800;
+  color: #111;
+  text-align: center;
+  min-width: 38px;
 }
 
 .contrast-text {
@@ -80,37 +153,40 @@ canvas {
     0 3px 5px #000;
 }
 
-.sign-overlay {
+#editHint {
+  display: none;
   position: absolute;
-  pointer-events: auto;
-  display: flex;
-  gap: 6px;
-  max-width: 100%;
-  max-height: 55%;
-  overflow: hidden;
-  align-items: center;
-  justify-content: center;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  background: #135db5;
+  color: #fff;
+  padding: 7px 10px;
+  border-radius: 7px;
+  font: 12px sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
-.sign-overlay.vertical {
-  flex-direction: column;
+.edit-mode #editHint {
+  display: block;
 }
 
-.sign-overlay.horizontal {
-  flex-direction: row;
-  flex-wrap: wrap;
+.edit-mode #marqueeOverlay,
+.edit-mode #textOverlay,
+.edit-mode #giftSign0,
+.edit-mode #giftSign1,
+.edit-mode #commentSign0,
+.edit-mode #commentSign1 {
+  outline: 2px dashed #1688ff;
+  outline-offset: 2px;
+  cursor: move;
+  touch-action: none;
 }
 
-.sign-chip {
-  background: rgba(255, 253, 246, 0.94);
-  border: 2px solid #333;
-  border-radius: 9px;
-  padding: 5px 8px;
-  font-size: 12px;
-  font-weight: 800;
-  color: #111;
-  text-align: center;
-  min-width: 38px;
+#stickmanMusic {
+  display: none;
 }
 
 @keyframes marqueeScroll {
@@ -122,30 +198,9 @@ canvas {
   }
 }
 
-.edit-mode .live-overlay,
-.edit-mode .sign-overlay {
-  outline: 2px dashed #1688ff;
-  outline-offset: 2px;
-  cursor: move;
-  touch-action: none;
+@media (max-aspect-ratio: 9/16) {
+  #stage-wrapper {
+    width: 100vw;
+    max-height: 100dvh;
+  }
 }
-
-#editHint {
-  display: none;
-  position: absolute;
-  top: 4px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: #135db5;
-  color: #fff;
-  padding: 5px 9px;
-  border-radius: 7px;
-  font: 12px sans-serif;
-  z-index: 20;
-  white-space: nowrap;
-}
-
-.edit-mode #editHint {
-  display: block;
-}
-
