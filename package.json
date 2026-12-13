@@ -1,3 +1,4 @@
+
 {
   "name": "stickman-dance",
   "version": "1.0.0",
@@ -7,10 +8,9 @@
     "start": "node server.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "dependencies": {
-    "@eulerstream/euler-websocket-sdk": "latest",
     "cors": "^2.8.5",
     "express": "^4.21.2",
     "firebase-admin": "^13.0.0",
