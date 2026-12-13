@@ -1,1 +1,20 @@
 
+{
+  "name": "stickman-dance",
+  "version": "1.0.0",
+  "description": "Independent TikTok LIVE Stickman Dance Project",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "ws": "^8.18.0",
+    "eulerstream": "latest",
+    "cors": "^2.8.5"
+  }
+}
+
