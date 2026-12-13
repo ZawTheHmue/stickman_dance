@@ -1,9 +1,9 @@
+JavaScript
 
 const express = require("express");
 const cors = require("cors");
 const path = require("path");
 const WebSocket = require("ws");
-const admin = require("firebase-admin");
 const http = require("http");
 
 const app = express();
@@ -11,14 +11,21 @@ const server = http.createServer(app);
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, "public");
+const CLIENT_DIR = path.join(__dirname, "client");
 
 const ROOM = "stickman_dance";
 const MAX_EVENTS = 500;
 const RECONNECT_DELAY = 15000;
 
+// =====================================
+// MIDDLEWARE
+// =====================================
+
 app.use(cors());
 app.use(express.json({ limit: "1mb" }));
+
 app.use(express.static(PUBLIC_DIR));
+app.use("/client", express.static(CLIENT_DIR));
 
 // =====================================
 // GLOBAL STATUS
@@ -35,51 +42,91 @@ let reconnectTimer = null;
 let shuttingDown = false;
 let reconnecting = false;
 
-let database = null;
+// =====================================
+// FIREBASE REST CONFIG
+// =====================================
+
+function getFirebaseBaseURL() {
+    const value = process.env.FIREBASE_DB_URL;
+
+    if (!value) return null;
+
+    return value
+        .trim()
+        .replace(/\/+$/, "")
+        .replace(/\.json$/, "");
+}
+
+function firebaseURL(databasePath) {
+    const baseURL = getFirebaseBaseURL();
+
+    if (!baseURL) {
+        throw new Error("FIREBASE_DB_URL is missing");
+    }
+
+    return `${baseURL}/${databasePath}.json`;
+}
+
+async function firebaseRequest(
+    databasePath,
+    method = "GET",
+    data = null
+) {
+    const url = firebaseURL(databasePath);
+
+    const options = {
+        method,
+        headers: {
+            "Content-Type": "application/json"
+        }
+    };
+
+    if (data !== null) {
+        options.body = JSON.stringify(data);
+    }
+
+    const response = await fetch(url, options);
+
+    if (!response.ok) {
+        const errorText = await response.text();
+
+        throw new Error(
+            `Firebase HTTP ${response.status}: ${errorText}`
+        );
+    }
+
+    const text = await response.text();
+
+    return text ? JSON.parse(text) : null;
+}
 
 // =====================================
 // FIREBASE INITIALIZATION
 // =====================================
 
-function initializeFirebase() {
-    const databaseURL = process.env.FIREBASE_DB_URL;
-    const serviceAccountJSON =
-        process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-
-    if (!databaseURL || !serviceAccountJSON) {
-        console.log("Firebase credentials are missing.");
+async function initializeFirebase() {
+    if (!process.env.FIREBASE_DB_URL) {
         firebaseStatus = "not_configured";
+        console.log("FIREBASE_DB_URL is missing.");
         return;
     }
 
+    firebaseStatus = "connecting";
+
     try {
-        const serviceAccount = JSON.parse(
-            serviceAccountJSON
+        await firebaseRequest(
+            `${ROOM}/settings`,
+            "GET"
         );
 
-        if (serviceAccount.private_key) {
-            serviceAccount.private_key =
-                serviceAccount.private_key.replace(/\\n/g, "\n");
-        }
-
-        if (!admin.apps.length) {
-            admin.initializeApp({
-                credential: admin.credential.cert(serviceAccount),
-                databaseURL: databaseURL
-            });
-        }
-
-        database = admin.database();
-
         firebaseStatus = "connected";
-
-        console.log("Firebase initialized.");
+        console.log("Firebase REST API connected.");
 
     } catch (error) {
         firebaseStatus = "error";
 
         console.error(
-            "Firebase initialization failed:",
+            "Firebase connection failed:",
             error.message
         );
     }
@@ -90,20 +137,22 @@ function initializeFirebase() {
 // =====================================
 
 async function saveEventToFirebase(item) {
-    if (!database) return;
+    if (firebaseStatus !== "connected") return;
 
     try {
-        await database
-            .ref(`${ROOM}/events/${item.id}`)
-            .set(item);
+        await firebaseRequest(
+            `${ROOM}/events/${item.id}`,
+            "PUT",
+            item
+        );
 
     } catch (error) {
+        firebaseStatus = "error";
+
         console.error(
             "Firebase event save failed:",
             error.message
         );
-
-        firebaseStatus = "error";
     }
 }
 
@@ -114,9 +163,9 @@ async function saveEventToFirebase(item) {
 function addEvent(event, source = "manual") {
     const item = {
         id: nextEventId++,
-        source: source,
+        source,
         receivedAt: Date.now(),
-        event: event
+        event
     };
 
     eventQueue.push(item);
@@ -175,7 +224,13 @@ function processTikTokMessage(rawData) {
 // =====================================
 
 function connectTikTok() {
-    if (shuttingDown || reconnecting) return;
+    if (
+        shuttingDown ||
+        reconnecting ||
+        tiktokSocket
+    ) {
+        return;
+    }
 
     const apiKey = process.env.EULER_API_KEY;
 
@@ -250,6 +305,7 @@ function connectTikTok() {
 
         tiktokStatus = "error";
         reconnecting = false;
+        tiktokSocket = null;
 
         scheduleReconnect();
     }
@@ -342,11 +398,15 @@ app.post("/api/event", (req, res) => {
 // SEND EVENTS TO DISPLAY
 // =====================================
 
-app.get("/api/events", (req, res) => {
-    const after = Math.max(
-        0,
-        Number.parseInt(req.query.after, 10) || 0
+function sendEvents(req, res) {
+    const parsedAfter = Number.parseInt(
+        req.query.after,
+        10
     );
+
+    const after = Number.isFinite(parsedAfter)
+        ? Math.max(0, parsedAfter)
+        : 0;
 
     const events = eventQueue.filter(
         item => item.id > after
@@ -354,62 +414,62 @@ app.get("/api/events", (req, res) => {
 
     res.json({
         success: true,
-        events: events,
+        events,
         latestEventId: nextEventId - 1
     });
-});
+}
+
+app.get("/api/events", sendEvents);
+app.get("/api/stickman/events", sendEvents);
 
 // =====================================
 // GET SETTINGS
 // =====================================
 
-app.get("/api/settings", async (req, res) => {
-    if (!database) {
+async function getSettings(req, res) {
+    if (firebaseStatus !== "connected") {
         return res.status(503).json({
             success: false,
-            message: "Firebase is not configured"
+            message: "Firebase is not connected"
         });
     }
 
     try {
-        const snapshot = await database
-            .ref(`${ROOM}/settings`)
-            .once("value");
+        const settings = await firebaseRequest(
+            `${ROOM}/settings`,
+            "GET"
+        );
 
         res.json({
             success: true,
-            settings: snapshot.val() || {}
+            settings: settings || {}
         });
 
     } catch (error) {
+        console.error(
+            "Settings load failed:",
+            error.message
+        );
+
         res.status(500).json({
             success: false,
             message: "Unable to load settings"
         });
     }
-});
+}
+
+app.get("/api/settings", getSettings);
+app.get("/api/stickman/settings", getSettings);
 
 // =====================================
 // SAVE SETTINGS
 // =====================================
 
-app.put("/api/settings", async (req, res) => {
-    if (!database) {
+async function saveSettings(req, res) {
+    if (firebaseStatus !== "connected") {
         return res.status(503).json({
             success: false,
-            message: "Firebase is not configured"
-        });
-    }
-
-    const settingsToken = process.env.SETTINGS_ACCESS_TOKEN;
-
-    if (
-        !settingsToken ||
-        req.headers["x-settings-token"] !== settingsToken
-    ) {
-        return res.status(403).json({
-            success: false,
-            message: "Settings access denied"
+            message: "Firebase is not connected"
         });
     }
 
@@ -425,9 +485,11 @@ app.put("/api/settings", async (req, res) => {
     }
 
     try {
-        await database
-            .ref(`${ROOM}/settings`)
-            .update(req.body);
+        await firebaseRequest(
+            `${ROOM}/settings`,
+            "PATCH",
+            req.body
+        );
 
         res.json({
             success: true,
@@ -435,26 +497,35 @@ app.put("/api/settings", async (req, res) => {
         });
 
     } catch (error) {
+        console.error(
+            "Settings save failed:",
+            error.message
+        );
+
         res.status(500).json({
             success: false,
             message: "Unable to save settings"
         });
     }
-});
+}
+
+app.put("/api/settings", saveSettings);
+app.put("/api/stickman/settings", saveSettings);
 
 // =====================================
 // START SERVER
 // =====================================
 
-initializeFirebase();
-
-server.listen(PORT, () => {
+server.listen(PORT, async () => {
     console.log(
         `Stickman Dance running on port ${PORT}`
     );
 
     console.log("Display: /");
     console.log("Setting: /setting");
+    console.log("Client assets: /client/");
+
+    await initializeFirebase();
 
     connectTikTok();
 });
@@ -463,19 +534,25 @@ server.listen(PORT, () => {
 // SHUTDOWN
 // =====================================
 
-process.on("SIGTERM", () => {
+function shutdown() {
+    if (shuttingDown) return;
+
     shuttingDown = true;
 
     if (reconnectTimer) {
         clearTimeout(reconnectTimer);
+        reconnectTimer = null;
     }
 
     if (tiktokSocket) {
         tiktokSocket.close();
+        tiktokSocket = null;
     }
 
     server.close(() => {
         process.exit(0);
     });
-});
+}
 
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
